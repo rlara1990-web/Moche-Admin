@@ -1869,6 +1869,8 @@ function classifySale(name, qty, gross){
 const DRINK_VENDORS = /moonboy/i;   // vendors whose invoices are drinks bought for resale, not bowl ingredients
 let hourMetric = 'eur';   // 'eur' | 'bowls' for the hourly charts in the Sales tab
 function setHourMetric(m){ hourMetric = m; renderEventDetail(); }
+let dayMetric = 'eur';    // 'eur' | 'bowls' for the Sales per day chart
+function setDayMetric(m){ dayMetric = m; renderEventDetail(); }
 // Hour of day as the POS clock showed it (Lisbon). Timestamps are stored in UTC, so reading UTC hours shifts everything by 1h in summer.
 const LISBON_HOUR = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Lisbon',hour:'numeric',hourCycle:'h23'});
 function hourOf(iso){ return parseInt(LISBON_HOUR.format(new Date(iso)),10) % 24; }
@@ -1956,16 +1958,21 @@ function salesInsightsHtml(e, lines){
     </div>`;
 
   // daily bars
-  const maxD = Math.max(1, ...days.map(d=>byDay[d]||0));
+  const DBW = dayMetric==='bowls';
+  const bday = {}; Object.keys(bheat).forEach(d=>{ bday[d] = Object.values(bheat[d]).reduce((a,b)=>a+b,0); });
+  const dv = DBW ? bday : byDay;
+  const dval = v => DBW ? `${v} bowl${v===1?'':'s'}` : fmt(v);
+  const maxD = Math.max(1, ...days.map(d=>dv[d]||0));
   const step = niceStep(maxD);
   const top = Math.ceil(maxD/step)*step;
-  const grid = Array.from({length:Math.round(top/step)},(_,k)=>k+1).map(i=>`<div class="grid" style="bottom:${(i*step/top*100).toFixed(1)}%"><span>${fmtK(i*step)}</span></div>`).join('');
+  const grid = Array.from({length:Math.round(top/step)},(_,k)=>k+1).map(i=>`<div class="grid" style="bottom:${(i*step/top*100).toFixed(1)}%"><span>${DBW?i*step:fmtK(i*step)}</span></div>`).join('');
+  const dayToggle = `<span class="chips" style="display:inline-flex;gap:4px;margin:0 8px 0 0"><button class="${DBW?'':'on'}" onclick="setDayMetric('eur')">Euros</button><button class="${DBW?'on':''}" onclick="setDayMetric('bowls')">Bowls</button></span>`;
   const dailyHtml = days.length ? `
     <div class="panel">
-      <div class="bi-title"><h3>Sales per day (gross)</h3><span class="bi-q">Hatched bars are extra days (camping etc.), left out of the per-day averages. Click a day below to switch it.</span></div>
+      <div class="bi-title"><h3>${DBW?'Bowls per day':'Sales per day (gross)'}</h3><span class="bi-q">${dayToggle}Hatched bars are extra days (camping etc.), left out of the per-day averages. Click a day below to switch it.</span></div>
       <div class="vbars">${grid}${days.map(d=>{
-        const v = byDay[d]||0, x = extra.has(d);
-        return `<div class="vbar ${x?'x':''}" style="height:${(v/top*100).toFixed(1)}%" data-tip="${esc(fmtDay(d))} · ${fmt(v)}${x?' · extra day':''}"></div>`; }).join('')}</div>
+        const v = dv[d]||0, x = extra.has(d);
+        return `<div class="vbar ${x?'x':''}" style="height:${(v/top*100).toFixed(1)}%" data-tip="${esc(fmtDay(d))} · ${dval(v)}${x?' · extra day':''}"></div>`; }).join('')}</div>
       <div class="vlabels">${days.map(d=>`<div>${esc(fmtDay(d).split(' ').slice(0,2).join(' '))}</div>`).join('')}</div>
       <div class="daychips">${days.map(d=>`<button class="${extra.has(d)?'x':''}" onclick="toggleExtraDay('${e.id}','${d}')">${esc(fmtDay(d))} · ${extra.has(d)?'extra day':'festival day'}</button>`).join('')}</div>
     </div>` : '';
