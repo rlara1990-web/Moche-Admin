@@ -1871,6 +1871,23 @@ let hourMetric = 'eur';   // 'eur' | 'bowls' for the hourly charts in the Sales 
 function setHourMetric(m){ hourMetric = m; renderEventDetail(); }
 let dayMetric = 'eur';    // 'eur' | 'bowls' for the Sales per day chart
 function setDayMetric(m){ dayMetric = m; renderEventDetail(); }
+// Unit metrics for the Sales charts: units sold (not euros). Discount lines are never counted.
+const UNIT_METRICS = {
+  bowls: { btn:'Bowls',            title:'Bowls',             one:'bowl',     many:'bowls' },
+  slice: { btn:'Watermelon slice', title:'Watermelon slices', one:'slice',    many:'slices', re:/^\s*watermelon\s+slice/i },
+  tiger: { btn:'Tigers Milk Shot', title:'Tigers Milk Shots', one:'shot',     many:'shots',  re:/tigers?\s*milk/i },
+  moon:  { btn:'Moonboy',          title:'Moonboys',          one:'Moonboy',  many:'Moonboys', re:/moonboy/i },
+};
+function metricQty(l, m){
+  const q = Number(l.qty||0), c = classifySale(l.product_name, q, Number(l.amount_gross||0));
+  if(m==='bowls') return c==='bowl' ? q : 0;
+  if(c==='discount' || c==='deposit' || c==='extra') return 0;     // 'Extra Watermelon' is a bowl topping, not the slice
+  return UNIT_METRICS[m].re.test(String(l.product_name||'')) ? q : 0;
+}
+function metricToggleHtml(cur, setFn, avail){
+  return `<span class="chips" style="display:inline-flex;gap:4px;margin:0 8px 0 0"><button class="${cur==='eur'?'on':''}" onclick="${setFn}('eur')">Euros</button>${avail.map(m=>`<button class="${cur===m?'on':''}" onclick="${setFn}('${m}')">${UNIT_METRICS[m].btn}</button>`).join('')}</span>`;
+}
+function unitLabel(m, n){ const r = Math.round(n*10)/10; return `${r} ${r===1?UNIT_METRICS[m].one:UNIT_METRICS[m].many}`; }
 // Hour of day as the POS clock showed it (Lisbon). Timestamps are stored in UTC, so reading UTC hours shifts everything by 1h in summer.
 const LISBON_HOUR = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Lisbon',hour:'numeric',hourCycle:'h23'});
 function hourOf(iso){ return parseInt(LISBON_HOUR.format(new Date(iso)),10) % 24; }
@@ -1902,15 +1919,21 @@ function salesInsightsHtml(e, lines){
     (heat[d] = heat[d]||{})[h] = ((heat[d]||{})[h]||0) + v;
     if(!extra.has(d)) hourSum[h] = (hourSum[h]||0) + v;
   });
-  // bowls per hour (same bucketing, counting only bowl lines)
-  const bheat = {}, bhour = {};
+  // units per hour / per day for each unit metric (bowls, watermelon slice, Tigers Milk Shot, Moonboy)
+  const U = {};
+  Object.keys(UNIT_METRICS).forEach(m=>{ U[m] = { heat:{}, hour:{}, day:{}, total:0 }; });
   dated.forEach(l=>{
-    const q = Number(l.qty||0);
-    if(classifySale(l.product_name, q, Number(l.amount_gross||0))!=='bowl') return;
     const d = dayKey(l), h = hourOf(l.occurred_at);
-    (bheat[d] = bheat[d]||{})[h] = ((bheat[d]||{})[h]||0) + q;
-    if(!extra.has(d)) bhour[h] = (bhour[h]||0) + q;
+    Object.keys(UNIT_METRICS).forEach(m=>{
+      const q = metricQty(l, m); if(!q) return;
+      const u = U[m];
+      (u.heat[d] = u.heat[d]||{})[h] = (u.heat[d][h]||0) + q;
+      u.day[d] = (u.day[d]||0) + q; u.total += q;
+      if(!extra.has(d)) u.hour[h] = (u.hour[h]||0) + q;
+    });
   });
+  const bheat = U.bowls.heat;
+  const availM = Object.keys(UNIT_METRICS).filter(m=>U[m].total>0);
   let peakB = 0, peakDay = null, peakHr = null;
   festDays.forEach(d=>{ Object.keys(bheat[d]||{}).forEach(h=>{ const v = bheat[d][h]; if(v>peakB){ peakB = v; peakDay = d; peakHr = Number(h); } }); });
   let dishGross = 0, proteinQty = 0;
@@ -1958,18 +1981,18 @@ function salesInsightsHtml(e, lines){
     </div>`;
 
   // daily bars
-  const DBW = dayMetric==='bowls';
-  const bday = {}; Object.keys(bheat).forEach(d=>{ bday[d] = Object.values(bheat[d]).reduce((a,b)=>a+b,0); });
-  const dv = DBW ? bday : byDay;
-  const dval = v => DBW ? `${v} bowl${v===1?'':'s'}` : fmt(v);
+  const dM = availM.includes(dayMetric) ? dayMetric : 'eur';
+  const DBW = dM!=='eur';
+  const dv = DBW ? U[dM].day : byDay;
+  const dval = v => DBW ? unitLabel(dM, v) : fmt(v);
   const maxD = Math.max(1, ...days.map(d=>dv[d]||0));
   const step = niceStep(maxD);
   const top = Math.ceil(maxD/step)*step;
   const grid = Array.from({length:Math.round(top/step)},(_,k)=>k+1).map(i=>`<div class="grid" style="bottom:${(i*step/top*100).toFixed(1)}%"><span>${DBW?i*step:fmtK(i*step)}</span></div>`).join('');
-  const dayToggle = `<span class="chips" style="display:inline-flex;gap:4px;margin:0 8px 0 0"><button class="${DBW?'':'on'}" onclick="setDayMetric('eur')">Euros</button><button class="${DBW?'on':''}" onclick="setDayMetric('bowls')">Bowls</button></span>`;
+  const dayToggle = metricToggleHtml(dM, 'setDayMetric', availM);
   const dailyHtml = days.length ? `
     <div class="panel">
-      <div class="bi-title"><h3>${DBW?'Bowls per day':'Sales per day (gross)'}</h3><span class="bi-q">${dayToggle}Hatched bars are extra days (camping etc.), left out of the per-day averages. Click a day below to switch it.</span></div>
+      <div class="bi-title"><h3>${DBW?UNIT_METRICS[dM].title+' per day':'Sales per day (gross)'}</h3><span class="bi-q">${dayToggle}Hatched bars are extra days (camping etc.), left out of the per-day averages. Click a day below to switch it.</span></div>
       <div class="vbars">${grid}${days.map(d=>{
         const v = dv[d]||0, x = extra.has(d);
         return `<div class="vbar ${x?'x':''}" style="height:${(v/top*100).toFixed(1)}%" data-tip="${esc(fmtDay(d))} · ${dval(v)}${x?' · extra day':''}"></div>`; }).join('')}</div>
@@ -1981,22 +2004,23 @@ function salesInsightsHtml(e, lines){
   const hours = []; const hs = Object.keys(hourSum).concat(...days.map(d=>Object.keys(heat[d]||{}))).map(Number);
   const hMin = hs.length?Math.min(...hs):0, hMax = hs.length?Math.max(...hs):0;
   for(let h=hMin; h<=hMax; h++) hours.push(h);
-  const BW = hourMetric==='bowls';
-  const hv = BW ? bheat : heat, hsum = BW ? bhour : hourSum;
-  const val = v => BW ? `${Math.round(v*10)/10} bowl${Math.round(v*10)/10===1?'':'s'}` : fmt(v);
+  const hM = availM.includes(hourMetric) ? hourMetric : 'eur';
+  const BW = hM!=='eur';
+  const hv = BW ? U[hM].heat : heat, hsum = BW ? U[hM].hour : hourSum;
+  const val = v => BW ? unitLabel(hM, v) : fmt(v);
   const axis = v => BW ? String(Math.round(v*10)/10) : fmtK(v);
   const avgH = h => nd>0 ? (hsum[h]||0)/nd : (hsum[h]||0);
   const maxH = Math.max(BW?0.1:1, ...hours.map(avgH));
   const stepH = niceStep(maxH), topH = Math.ceil(maxH/stepH)*stepH;
   const gridH = Array.from({length:Math.round(topH/stepH)},(_,k)=>k+1).map(i=>`<div class="grid" style="bottom:${(i*stepH/topH*100).toFixed(1)}%"><span>${axis(i*stepH)}</span></div>`).join('');
   const maxCell = Math.max(BW?1:1, ...days.flatMap(d=>hours.map(h=>(hv[d]||{})[h]||0)));
-  const metricToggle = `<span class="chips" style="display:inline-flex;gap:4px;margin:0 8px 0 0"><button class="${BW?'':'on'}" onclick="setHourMetric('eur')">Euros</button><button class="${BW?'on':''}" onclick="setHourMetric('bowls')">Bowls</button></span>`;
+  const metricToggle = metricToggleHtml(hM, 'setHourMetric', availM);
   const hourlyHtml = hours.length ? `
     <div class="panel">
-      <div class="bi-title"><h3>${BW?'Bowls':'Sales'} by hour</h3><span class="bi-q">${metricToggle}${nd>0?'Average per festival day':'Total'}${BW?'':' (gross)'}</span></div>
+      <div class="bi-title"><h3>${BW?UNIT_METRICS[hM].title:'Sales'} by hour</h3><span class="bi-q">${metricToggle}${nd>0?'Average per festival day':'Total'}${BW?'':' (gross)'}</span></div>
       <div class="vbars">${gridH}${hours.map(h=>`<div class="vbar" style="height:${(avgH(h)/topH*100).toFixed(1)}%" data-tip="${String(h).padStart(2,'0')}:00 · ${val(avgH(h))}${nd>0?' avg per festival day':''}"></div>`).join('')}</div>
       <div class="vlabels">${hours.map(h=>`<div>${String(h).padStart(2,'0')}</div>`).join('')}</div>
-      <div class="bi-title" style="margin-top:18px"><h3 style="font-size:14px">Day by hour</h3><span class="bi-q">Darker = more ${BW?'bowls':'sales'}${BW&&peakB>0?` · peak ${peakB} bowls in one hour`:''}. Hours are Lisbon time.</span></div>
+      <div class="bi-title" style="margin-top:18px"><h3 style="font-size:14px">Day by hour</h3><span class="bi-q">Darker = more ${BW?UNIT_METRICS[hM].many:'sales'}${hM==='bowls'&&peakB>0?` · peak ${peakB} bowls in one hour`:''}. Hours are Lisbon time.</span></div>
       <div class="heat" style="grid-template-columns:104px repeat(${hours.length}, minmax(14px,1fr))">
         <div></div>${hours.map(h=>`<div class="hh">${String(h).padStart(2,'0')}</div>`).join('')}
         ${days.map(d=>`<div class="hl">${esc(fmtDay(d))}${extra.has(d)?' <span class="small" style="margin-left:4px">(extra)</span>':''}</div>`
