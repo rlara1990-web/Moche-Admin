@@ -1,0 +1,15 @@
+{
+  "name": "moche-verde-invoice-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Discord bot that watches #invoice for photos of supplier invoices, reads them with Gemini, and writes receipts + line items + per-vendor prices into the Moche Verde Admin Supabase database.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node --env-file=.env index.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.14.1",
+    "@supabase/supabase-js": "^2.45.0"
+  }
+}

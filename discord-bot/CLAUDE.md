@@ -1,0 +1,42 @@
+# Bot de facturas de Moche Verde (Discord)
+
+Bot de Node.js (discord.js) que lee fotos o PDF de facturas de proveedores publicadas en Discord, las interpreta con Gemini y las guarda en la misma base de Supabase que usa el ERP (carpeta raíz de este repo, `index.html`). Este bot vive en la subcarpeta `discord-bot`.
+
+## Cómo trabajar
+
+- Para cada cambio: rama, commit y pull request. Rodrigo revisa y hace el merge. Nada de push directo a la rama principal.
+- Rodrigo habla en español. Los mensajes del bot en Discord van en inglés (Zac no habla español).
+- Antes de añadir alcance o cambiar el diseño, propón y espera el visto bueno.
+- Al terminar, di si solo comprobaste que el código compila o si lo probaste de verdad. Probar de verdad requiere el bot conectado a Discord y a Supabase en el PC de Rodrigo, así que normalmente no se puede probar desde aquí.
+
+## Seguridad
+
+- El repo es público. No subas nunca `.env`, claves ni tokens. Las variables van solo en el `.env` del PC de Rodrigo.
+- El bot usa la clave `service_role` de Supabase, que se salta las reglas de acceso (RLS). Es una clave maestra: úsala solo en este bot, nunca en el `index.html` del ERP ni en código que se publique en la web.
+- No escribas IDs de canales de Discord ni NIF en el código ni en la documentación. Los canales de cada festival se leen de la base (`events.discord_channel_id`).
+
+## Cómo se ejecuta
+
+- Corre en el PC de Rodrigo, no en un servidor. Se arranca desde PowerShell: `npm start` (ejecuta `node --env-file=.env index.js`, necesita Node 20.6 o superior).
+- Solo debe haber una copia del bot encendida a la vez. Si hay dos, cada factura se procesa dos veces.
+- Al arrancar, y tras una caída de conexión, revisa los últimos mensajes de cada canal registrado y procesa las facturas publicadas mientras estaba apagado. Los días hacia atrás los marca `CATCHUP_DAYS` (defecto 14, en el PC de Rodrigo vale 45). Si el PC se duerme y pierde internet, conviene reiniciarlo para repetir ese catch-up.
+- El README de esta carpeta menciona Railway como opción de despliegue. Se decidió no usarla: el bot se queda en el PC.
+
+## Cómo funciona
+
+- Vigila los canales de facturas: uno por festival (campo "Discord invoice channel ID" del evento en el ERP, se busca en la base en cada mensaje) y, opcionalmente, un canal general (`DISCORD_GENERAL_INVOICE_CHANNEL_ID`). En el canal general las facturas se guardan como costes compartidos de la temporada `DISCORD_GENERAL_SEASON` (defecto 2027), con la categoría "Setup" preseleccionada.
+- Por cada mensaje con foto o PDF abre un hilo, lee la factura con Gemini y publica un resumen con botones: quién pagó (Rodrigo, Zac, Moche Verde), categoría (Ingredients, Festival fee, Staff, Truck, Transport, Setup, Misc) y Save o Discard. No escribe nada hasta que se pulsan Save y las dos elecciones.
+- Un mensaje es una factura: todas las fotos de un mismo mensaje (hasta 8) son páginas de la misma factura. Si parece una página parcial (subtotal sin total final), lo avisa y no guarda nada.
+- Al guardar crea la factura en `receipts` (el trigger de la base asigna el número interno MV-AAAA-NNNN), una línea por tipo de IVA en `receipt_lines`, y las líneas de artículos en `purchase_items` (solo para la categoría Ingredients/produce). Sube las páginas al bucket privado `invoices` (`<año>/<número>/page-N`); si la subida falla, no guarda nada.
+- Aviso de duplicado: busca facturas con el mismo número del proveedor (guardado en la nota como `[ref:...]`) o con mismo proveedor, fecha y total. Solo avisa, nunca bloquea. El botón pasa a "Save anyway".
+- Botón "Save prices only": guarda solo las líneas de precios y las páginas, sin crear gasto, para facturas que ya están en la contabilidad.
+- Las confirmaciones pendientes viven en memoria: si el bot se reinicia, los botones viejos dejan de funcionar y el catch-up los vuelve a preguntar en su hilo.
+- Nunca edita ni borra facturas existentes. Solo inserta, y si algo falla a medias, borra la factura parcial.
+
+## Dependencias de la base de datos
+
+El bot necesita que estén ejecutados en Supabase estos scripts del ERP: `sql_invoice_files.sql` (columna `receipt_files` y bucket `invoices`) y `sql_prices_only.sql`. Si cambias lo que el bot guarda, avisa a Rodrigo para que ejecute el SQL correspondiente a mano.
+
+## Pendiente
+
+- Aplicar los alias de ingredientes del ERP al guardar, usar el código de artículo como clave de alias y comparar precios entre proveedores. Hoy solo avisa si el precio se desvía más de un 50 % del último del mismo proveedor.

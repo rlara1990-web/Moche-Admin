@@ -1,0 +1,4 @@
+# Keep these out of the published site (GitHub Pages serves every file in the repo otherwise)
+exclude:
+  - discord-bot
+  - CLAUDE.md
