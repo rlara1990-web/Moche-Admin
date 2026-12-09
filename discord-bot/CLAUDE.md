@@ -7,20 +7,21 @@ Bot de Node.js (discord.js) que lee fotos o PDF de facturas de proveedores publi
 - Para cada cambio: rama, commit y pull request. Rodrigo revisa y hace el merge. Nada de push directo a la rama principal.
 - Rodrigo habla en español. Los mensajes del bot en Discord van en inglés (Zac no habla español).
 - Antes de añadir alcance o cambiar el diseño, propón y espera el visto bueno.
-- Al terminar, di si solo comprobaste que el código compila o si lo probaste de verdad. Probar de verdad requiere el bot conectado a Discord y a Supabase en el PC de Rodrigo, así que normalmente no se puede probar desde aquí.
+- Al terminar, di si solo comprobaste que el código compila o si lo probaste de verdad. Probar de verdad requiere el bot desplegado y conectado a Discord, Gemini y Supabase, así que normalmente no se puede probar desde aquí.
 
 ## Seguridad
 
-- El repo es público. No subas nunca `.env`, claves ni tokens. Las variables van solo en el `.env` del PC de Rodrigo.
+- El repo es público. No subas nunca `.env`, claves ni tokens. Las variables van solo en la pestaña Variables del servicio en Railway (o en el `.env` local si se ejecuta en un PC).
 - El bot usa la clave `service_role` de Supabase, que se salta las reglas de acceso (RLS). Es una clave maestra: úsala solo en este bot, nunca en el `index.html` del ERP ni en código que se publique en la web.
 - No escribas IDs de canales de Discord ni NIF en el código ni en la documentación. Los canales de cada festival se leen de la base (`events.discord_channel_id`).
 
 ## Cómo se ejecuta
 
-- Corre en el PC de Rodrigo, no en un servidor. Se arranca desde PowerShell: `npm start` (ejecuta `node --env-file=.env index.js`, necesita Node 20.6 o superior).
+- Antes corría en el PC de Rodrigo, arrancado desde PowerShell con `npm start` (ejecuta `node --env-file=.env index.js`, necesita Node 20.6 o superior).
+- Ahora se está configurando en Railway: servicio conectado al repo `rlara1990-web/Moche-Admin`, rama `main`, Root Directory `discord-bot`. El despliegue automático estaba desactivado, así que un merge no actualiza el bot por sí solo: hay que desplegar el último commit desde Railway (o activar el auto deploy). Los logs se ven en Deploy Logs.
 - Solo debe haber una copia del bot encendida a la vez. Si hay dos, cada factura se procesa dos veces.
-- Al arrancar, y tras una caída de conexión, revisa los últimos mensajes de cada canal registrado y procesa las facturas publicadas mientras estaba apagado. Los días hacia atrás los marca `CATCHUP_DAYS` (defecto 14, en el PC de Rodrigo vale 45). Si el PC se duerme y pierde internet, conviene reiniciarlo para repetir ese catch-up.
-- El README de esta carpeta menciona Railway como opción de despliegue. Se decidió no usarla: el bot se queda en el PC.
+- Al arrancar, y tras una caída de conexión, revisa los últimos mensajes de cada canal registrado y procesa las facturas publicadas mientras estaba apagado. Los días hacia atrás los marca `CATCHUP_DAYS` (defecto 14; se configuró a 45). Si el bot pierde la conexión mucho tiempo, conviene reiniciarlo para repetir ese catch-up.
+- Gemini: modelo principal `GEMINI_MODEL` (defecto `gemini-3.5-flash-lite`) y de respaldo `GEMINI_FALLBACK_MODEL` (defecto `gemini-2.5-flash`). Ante 503 o 429 reintenta con pausas de 5, 15, 45 y 90 s; si el principal sigue dando 503, prueba el de respaldo y lo avisa en el hilo.
 
 ## Cómo funciona
 
