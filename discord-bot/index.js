@@ -31,6 +31,8 @@ const {
   DISCORD_GENERAL_INVOICE_CHANNEL_ID, // optional: channel for shared costs not tied to a festival
   DISCORD_GENERAL_SEASON,             // season for those shared costs (default 2027)
   GEMINI_API_KEY,
+  GEMINI_MODEL: GEMINI_MODEL_ENV,          // optional: main model (default below)
+  GEMINI_FALLBACK_MODEL: GEMINI_FALLBACK_ENV, // optional: backup model when the main one is overloaded (503)
   SUPABASE_URL,
   SUPABASE_SERVICE_ROLE_KEY,
 } = process.env;
@@ -44,8 +46,13 @@ for (const [name, val] of Object.entries({
 const GENERAL_SEASON = String(DISCORD_GENERAL_SEASON || '2027');
 const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-const GEMINI_MODEL = 'gemini-3.5-flash-lite';
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_MODEL = GEMINI_MODEL_ENV || 'gemini-3.5-flash-lite';
+const GEMINI_FALLBACK_MODEL = GEMINI_FALLBACK_ENV || 'gemini-2.5-flash';
+const geminiUrl = (model) => `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+// Waits between Gemini attempts. Overload (503) and rate limit (429) get long, growing
+// pauses; other transient failures (network, other 5xx, empty/invalid answer) keep short ones.
+const GEMINI_OVERLOAD_WAITS_MS = [5000, 15000, 45000, 90000];
+const GEMINI_SHORT_WAITS_MS = [1500, 3000];
 
 const PAID_BY = [
   { key: 'rodrigo', label: 'Paid by Rodrigo' },
@@ -265,7 +272,7 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
       });
       files.push({ buffer: buf, mimeType: att.contentType || 'image/jpeg', name: att.name || '' });
     }
-    extracted = await withRetry(() => extractInvoice(files));
+    extracted = await extractInvoice(files); // retries and model fallback happen inside geminiJson
   } catch (err) {
     console.error('extract error:', err);
     await thread.send(`I could not read the invoice: ${err.message}. Please enter it manually in the ERP (Finance).`);
@@ -593,15 +600,47 @@ Respond with ONLY the JSON object, no other text. Use null for anything you can'
   });
 }
 
+// Calls the main model with retries; if it is still overloaded (503) after all the
+// long waits, tries the fallback model with the same retries. Throws the last error.
 async function geminiJson(body) {
+  try {
+    return await geminiWithRetries(GEMINI_MODEL, body);
+  } catch (err) {
+    if (err.status !== 503 || !GEMINI_FALLBACK_MODEL || GEMINI_FALLBACK_MODEL === GEMINI_MODEL) throw err;
+    console.warn(`Gemini ${GEMINI_MODEL} still overloaded (503); trying fallback model ${GEMINI_FALLBACK_MODEL}`);
+    return await geminiWithRetries(GEMINI_FALLBACK_MODEL, body);
+  }
+}
+
+async function geminiWithRetries(model, body) {
+  let overload = 0, short = 0;
+  for (;;) {
+    try { return await geminiOnce(model, body); }
+    catch (err) {
+      let wait;
+      if ((err.status === 503 || err.status === 429) && overload < GEMINI_OVERLOAD_WAITS_MS.length) {
+        wait = GEMINI_OVERLOAD_WAITS_MS[overload++];
+      } else if (err.status !== 503 && err.status !== 429 && err.retryable !== false && short < GEMINI_SHORT_WAITS_MS.length) {
+        wait = GEMINI_SHORT_WAITS_MS[short++];
+      } else {
+        throw err;
+      }
+      console.warn(`Gemini ${model}: ${err.message}; retrying in ${wait / 1000}s`);
+      await sleep(wait);
+    }
+  }
+}
+
+async function geminiOnce(model, body) {
   let res;
   try {
-    res = await fetch(`${GEMINI_URL}?key=${GEMINI_API_KEY}`, {
+    res = await fetch(`${geminiUrl(model)}?key=${GEMINI_API_KEY}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
   } catch (err) { throw err; } // network error: retryable
   if (!res.ok) {
     const e = new Error(`Gemini API error (${res.status})`);
+    e.status = res.status;
     e.retryable = res.status === 429 || res.status >= 500;
     console.error('Gemini error body:', await res.text());
     throw e;
@@ -614,10 +653,10 @@ async function geminiJson(body) {
 }
 
 async function callGeminiJson(prompt) {
-  return withRetry(() => geminiJson({
+  return geminiJson({
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: { responseMimeType: 'application/json', temperature: 0 },
-  }));
+  });
 }
 
 // ---- vendor matching -------------------------------------------------------
