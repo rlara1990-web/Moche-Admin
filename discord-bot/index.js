@@ -272,7 +272,11 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
       });
       files.push({ buffer: buf, mimeType: att.contentType || 'image/jpeg', name: att.name || '' });
     }
-    extracted = await extractInvoice(files); // retries and model fallback happen inside geminiJson
+    // retries and model fallback happen inside geminiJson; tell the thread when we switch models
+    extracted = await extractInvoice(files, {
+      onFallback: () => thread.send('The AI is very busy right now. Trying a backup model; this can take a few more minutes…')
+        .catch(err => console.error('could not post fallback notice:', err)),
+    });
   } catch (err) {
     console.error('extract error:', err);
     await thread.send(`I could not read the invoice: ${err.message}. Please enter it manually in the ERP (Finance).`);
@@ -555,7 +559,7 @@ async function askForDecision(thread, p) {
 
 // ---- Gemini ----------------------------------------------------------------
 
-async function extractInvoice(files) {
+async function extractInvoice(files, { onFallback } = {}) {
   const prompt = `You are reading ${files.length > 1 ? `${files.length} images that are the PAGES of ONE supplier invoice (combine them into a single invoice)` : 'a photo or PDF of a supplier invoice'} for a small food business in Portugal.
 Extract the following as JSON, with EXACTLY these keys:
 {
@@ -597,17 +601,19 @@ Respond with ONLY the JSON object, no other text. Use null for anything you can'
   return geminiJson({
     contents: [{ parts }],
     generationConfig: { responseMimeType: 'application/json', temperature: 0 },
-  });
+  }, { onFallback });
 }
 
 // Calls the main model with retries; if it is still overloaded (503) after all the
 // long waits, tries the fallback model with the same retries. Throws the last error.
-async function geminiJson(body) {
+// onFallback (optional) is called once, just before switching to the fallback model.
+async function geminiJson(body, { onFallback } = {}) {
   try {
     return await geminiWithRetries(GEMINI_MODEL, body);
   } catch (err) {
     if (err.status !== 503 || !GEMINI_FALLBACK_MODEL || GEMINI_FALLBACK_MODEL === GEMINI_MODEL) throw err;
     console.warn(`Gemini ${GEMINI_MODEL} still overloaded (503); trying fallback model ${GEMINI_FALLBACK_MODEL}`);
+    if (onFallback) await onFallback();
     return await geminiWithRetries(GEMINI_FALLBACK_MODEL, body);
   }
 }
