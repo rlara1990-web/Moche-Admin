@@ -83,10 +83,11 @@ ERP, since it isn't a festival.
    SUPABASE_SERVICE_ROLE_KEY=...
    ```
    Optional: `GEMINI_MODEL` (main model, default `gemini-3.5-flash-lite`) and
-   `GEMINI_FALLBACK_MODEL` (default `gemini-2.5-flash`). When Gemini answers 503
+   `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash`). When Gemini answers 503
    (overloaded) or 429 (rate limit) the bot waits 5, 15, 45 and 90 seconds between
    attempts; if the main model is still overloaded after that, it tries the
-   fallback model the same way before giving up.
+   fallback model the same way before giving up. If reading still fails, the thread
+   shows a **Retry** button to try again later without posting the photo again.
 4. Railway auto-detects `package.json` and runs `npm install && npm start`. Check
    the **Deployments** tab logs — you should see `Logged in as ...`. If it
    doesn't, the logs will say why (usually a missing/wrong env var).

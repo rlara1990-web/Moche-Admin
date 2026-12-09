@@ -47,7 +47,7 @@ const GENERAL_SEASON = String(DISCORD_GENERAL_SEASON || '2027');
 const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
 const GEMINI_MODEL = GEMINI_MODEL_ENV || 'gemini-3.5-flash-lite';
-const GEMINI_FALLBACK_MODEL = GEMINI_FALLBACK_ENV || 'gemini-2.5-flash';
+const GEMINI_FALLBACK_MODEL = GEMINI_FALLBACK_ENV || 'gemini-3.5-flash';
 const geminiUrl = (model) => `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 // Waits between Gemini attempts. Overload (503) and rate limit (429) get long, growing
 // pauses; other transient failures (network, other 5xx, empty/invalid answer) keep short ones.
@@ -169,7 +169,18 @@ async function handleMessage(message, ctx, { catchUp = false } = {}) {
       await thread.send('Picking this invoice up again (it was posted while I was offline or not finished).');
     } else {
       const label = `${attachments[0].name || 'no name'}${attachments.length > 1 ? ` +${attachments.length - 1} pages` : ''}`;
-      thread = await message.startThread({ name: `Invoice — ${label}`.slice(0, 90), autoArchiveDuration: 1440 });
+      try {
+        thread = await message.startThread({ name: `Invoice — ${label}`.slice(0, 90), autoArchiveDuration: 1440 });
+      } catch (err) {
+        // Another copy of the bot (e.g. the old one during a Railway redeploy) already opened
+        // the thread and is handling this invoice: stay quiet instead of posting an error.
+        if (err.code === 'MessageExistingThread' || err.code === 160004) {
+          console.log(`Message ${message.id} already has a thread (another copy of the bot is handling it); skipping.`);
+          inflight.delete(key);
+          return;
+        }
+        throw err;
+      }
       if (catchUp) await thread.send('This invoice was posted while I was offline.');
     }
   } catch (err) {
@@ -177,6 +188,12 @@ async function handleMessage(message, ctx, { catchUp = false } = {}) {
     throw err;
   }
 
+  await processInThread(thread, message, attachments, ctx, key);
+}
+
+// Reads the invoice inside its thread and asks for the decision. The caller has already
+// added `key` to inflight; it is removed here when done.
+async function processInThread(thread, message, attachments, ctx, key) {
   let prepared = null;
   try {
     prepared = await enqueue(() => prepareInvoice(thread, message, attachments, ctx, key));
@@ -245,6 +262,44 @@ async function catchUp() {
 client.on('shardResume', () => { catchUp().catch(console.error); }); // after a dropped connection
 
 // Read the invoice (all its pages) and build the summary (runs inside the queue).
+// The AI could not read the invoice: say so and offer a Retry button. The button carries the
+// original message id, so it keeps working after a restart (handled in interactionCreate below).
+async function sendReadFailure(thread, message, reason) {
+  await thread.send({
+    content: `I could not read the invoice: ${reason}. Press Retry to try again, or enter it manually in the ERP (Finance).`,
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`retry:${message.id}`).setLabel('Retry').setStyle(ButtonStyle.Primary))],
+  });
+}
+
+client.on('interactionCreate', async (i) => {
+  if (!i.isButton() || !i.customId.startsWith('retry:')) return; // other buttons are handled by their collectors
+  const tell = (content) => i.followUp({ content, ephemeral: true }).catch(() => {});
+  try {
+    await i.deferUpdate(); // acknowledge within Discord's 3 s limit; the work below can take longer
+    const messageId = i.customId.slice('retry:'.length);
+    const thread = i.channel;
+    const parent = thread && thread.parentId ? await client.channels.fetch(thread.parentId).catch(() => null) : null;
+    const message = parent ? await parent.messages.fetch(messageId).catch(() => null) : null;
+    const attachments = message ? invoiceAttachmentsOf(message) : [];
+    if (!message || !attachments.length) { await tell('I cannot find the original photo any more (was it deleted?). Please post it again.'); return; }
+    const ctx = await resolveChannelContext(parent.id);
+    if (!ctx) { await tell('This channel is no longer linked to a festival, so I cannot read the invoice here.'); return; }
+    const key = sourceKeyOf(message, attachments);
+    if (inflight.has(key)) { await tell('I am already working on this invoice.'); return; }
+    inflight.add(key);
+    // Rewrite the failure message so the catch-up no longer treats this thread as finished.
+    const previous = i.message.content.replace(/^I could not read the invoice: /, '').replace(/\. Press Retry[\s\S]*$/, '');
+    try {
+      await i.editReply({ content: `Previous attempt failed (${previous}). Retrying…`, components: [] });
+    } catch (err) { inflight.delete(key); throw err; }
+    await processInThread(thread, message, attachments, ctx, key);
+  } catch (err) {
+    console.error('retry error:', err);
+    await tell(`Retry failed: ${err.message}`);
+  }
+});
+
 async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
   const { data: dup } = await sb.from('receipts').select('invoice_number').eq('discord_message_id', sourceKey).limit(1);
   if (dup && dup[0]) {
@@ -263,6 +318,8 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
 
   let extracted;
   const files = [];
+  let usedModel = GEMINI_MODEL;
+  const readStart = Date.now();
   try {
     for (const att of attachments) {
       const buf = await withRetry(async () => {
@@ -274,19 +331,23 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
     }
     // retries and model fallback happen inside geminiJson; tell the thread when we switch models
     extracted = await extractInvoice(files, {
-      onFallback: () => thread.send('The AI is very busy right now. Trying a backup model; this can take a few more minutes…')
-        .catch(err => console.error('could not post fallback notice:', err)),
+      onFallback: () => {
+        usedModel = GEMINI_FALLBACK_MODEL;
+        return thread.send('The AI is very busy right now. Trying a backup model; this can take a few more minutes…')
+          .catch(err => console.error('could not post fallback notice:', err));
+      },
     });
   } catch (err) {
     console.error('extract error:', err);
-    await thread.send(`I could not read the invoice: ${err.message}. Please enter it manually in the ERP (Finance).`);
+    await sendReadFailure(thread, message, err.message);
     return null;
   }
 
   if (!extracted || typeof extracted !== 'object') {
-    await thread.send('I could not read the invoice: the AI returned nothing usable. Please enter it manually in the ERP (Finance).');
+    await sendReadFailure(thread, message, 'the AI returned nothing usable');
     return null;
   }
+  console.log(`Read invoice ${attachments[0].name || message.id}${attachments.length > 1 ? ` (+${attachments.length - 1} pages)` : ''} with ${usedModel} in ${((Date.now() - readStart) / 1000).toFixed(1)}s (${(extracted.items || []).length} items)`);
   // drop "carried forward" lines that sometimes slip through as items
   extracted.items = (extracted.items || []).filter(it => it && it.name &&
     !/^\s*transporte\s*$|a\s+transportar|transporte\s+anterior|transp\.?\s+anterior|soma\s+e\s+segue|transporte\s+da\s+p[aá]gina/i.test(it.name));
@@ -376,12 +437,28 @@ async function findDuplicates(extracted, vendorId) {
 
 // ---- summary + buttons -----------------------------------------------------
 
+// Dates more than this many days old, or in the future, get a warning in the summary.
+const DATE_WARN_DAYS = 60;
+function unusualDate(date, now = Date.now()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ''));
+  if (!m) return null;
+  const t = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  if (Number.isNaN(t)) return null;
+  const today = new Date(now); const t0 = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const days = Math.round((t0 - t) / 86400000);
+  if (days < -1) return 'is in the future';
+  if (days > DATE_WARN_DAYS) return `is ${days} days ago`;
+  return null;
+}
+
 function summaryText(p, state, note) {
   const { extracted: x, vendorMatch, ctx } = p;
   const lines = [];
   lines.push(`**Festival:** ${ctx.eventName || `(shared cost, season ${ctx.season})`}`);
   lines.push(`**Supplier:** ${x.vendor_name || '(not detected)'} ${vendorMatch.id ? `→ matches **${vendorMatch.name}**` : '→ **NEW supplier** (will be created)'}`);
   lines.push(`**Date:** ${x.date || '(not detected)'}`);
+  const dateWarn = unusualDate(x.date);
+  if (dateWarn) lines.push(`⚠️ Check the date: ${x.date} ${dateWarn}. It may be misread; fix it in the ERP after saving if needed.`);
   if (p.pages > 1) lines.push(`**Pages read:** ${p.pages}`);
   if (p.duplicates && p.duplicates.length) {
     lines.push('', '⚠️ **Possible duplicate.** Already saved: ' + p.duplicates.map(d =>

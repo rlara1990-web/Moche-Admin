@@ -21,7 +21,10 @@ Bot de Node.js (discord.js) que lee fotos o PDF de facturas de proveedores publi
 - Ahora se está configurando en Railway: servicio conectado al repo `rlara1990-web/Moche-Admin`, rama `main`, Root Directory `discord-bot`. El despliegue automático estaba desactivado, así que un merge no actualiza el bot por sí solo: hay que desplegar el último commit desde Railway (o activar el auto deploy). Los logs se ven en Deploy Logs.
 - Solo debe haber una copia del bot encendida a la vez. Si hay dos, cada factura se procesa dos veces.
 - Al arrancar, y tras una caída de conexión, revisa los últimos mensajes de cada canal registrado y procesa las facturas publicadas mientras estaba apagado. Los días hacia atrás los marca `CATCHUP_DAYS` (defecto 14; se configuró a 45). Si el bot pierde la conexión mucho tiempo, conviene reiniciarlo para repetir ese catch-up.
-- Gemini: modelo principal `GEMINI_MODEL` (defecto `gemini-3.5-flash-lite`) y de respaldo `GEMINI_FALLBACK_MODEL` (defecto `gemini-2.5-flash`). Ante 503 o 429 reintenta con pausas de 5, 15, 45 y 90 s; si el principal sigue dando 503, prueba el de respaldo y lo avisa en el hilo.
+- Gemini: modelo principal `GEMINI_MODEL` (defecto `gemini-3.5-flash-lite`) y de respaldo `GEMINI_FALLBACK_MODEL` (defecto `gemini-3.5-flash`; `gemini-2.5-flash` ya está retirado y da 404). Ante 503 o 429 reintenta con pausas de 5, 15, 45 y 90 s; si el principal sigue dando 503, prueba el de respaldo y lo avisa en el hilo. Cada lectura correcta deja en el log una línea `Read invoice ... with <modelo> in Ns`.
+- Si la lectura falla, el hilo muestra un botón Retry (funciona aunque el bot se reinicie). El catch-up no reintenta solo las facturas que fallaron.
+- El resumen avisa si la fecha leída es futura o tiene más de 60 días (`DATE_WARN_DAYS`). Solo avisa, no bloquea.
+- Durante un redespliegue en Railway puede haber dos copias del bot unos segundos. Si el hilo ya existe, la segunda copia no dice nada y solo lo apunta en el log.
 
 ## Cómo funciona
 
