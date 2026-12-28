@@ -15,7 +15,7 @@ Back-office de Moche Verde, un negocio de comida peruana en festivales de músic
 - Un único `index.html` (HTML, CSS y JS juntos), sin build ni dependencias nuevas. Mantenlo así salvo que Rodrigo diga otra cosa.
 - Datos en Supabase (proyecto "Moche-Verde-Admin"), leídos desde el navegador con la clave pública anon y RLS. La clave `service_role`, tokens y contraseñas no deben aparecer nunca en este repo (el sitio es público).
 - Función Edge `ai-assist` en Supabase (Gemini): lee facturas y contratos. Se despliega pegando el código en el editor del panel de Supabase, no desde este repo.
-- Bot de Discord (carpeta `discord-bot`, fuera de este repo): lee fotos de facturas con Gemini y las guarda en la misma base. Corre en el PC de Rodrigo.
+- Bot de Discord (carpeta `discord-bot` de este repo): lee fotos de facturas con Gemini y las guarda en la misma base. Corre en Railway y deja un latido cada hora en la tabla `bot_status`.
 - Tablas principales: `events`, `sales_lines`, `receipts`, `receipt_lines`, `purchase_items`, `staff_shifts`, `event_contracts`. Almacenamiento privado: buckets `invoices` y `contracts`. Si existe `schema.sql`, es la referencia del esquema.
 - Los cambios de base de datos se entregan como un archivo `sql_*.sql` que Rodrigo ejecuta a mano en Supabase. Avísale siempre que un cambio lo necesite.
 

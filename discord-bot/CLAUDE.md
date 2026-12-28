@@ -18,13 +18,19 @@ Bot de Node.js (discord.js) que lee fotos o PDF de facturas de proveedores publi
 ## Cómo se ejecuta
 
 - Antes corría en el PC de Rodrigo, arrancado desde PowerShell con `npm start` (ejecuta `node --env-file=.env index.js`, necesita Node 20.6 o superior).
-- Ahora se está configurando en Railway: servicio conectado al repo `rlara1990-web/Moche-Admin`, rama `main`, Root Directory `discord-bot`. El despliegue automático estaba desactivado, así que un merge no actualiza el bot por sí solo: hay que desplegar el último commit desde Railway (o activar el auto deploy). Los logs se ven en Deploy Logs.
+- Ahora corre en Railway (ya no en el PC): servicio conectado al repo `rlara1990-web/Moche-Admin`, rama `main`, Root Directory `discord-bot`. El despliegue automático estaba desactivado, así que un merge no actualiza el bot por sí solo: hay que desplegar el último commit desde Railway (o activar el auto deploy). Los logs se ven en Deploy Logs.
 - Solo debe haber una copia del bot encendida a la vez. Si hay dos, cada factura se procesa dos veces.
 - Al arrancar, y tras una caída de conexión, revisa los últimos mensajes de cada canal registrado y procesa las facturas publicadas mientras estaba apagado. Los días hacia atrás los marca `CATCHUP_DAYS` (defecto 14; se configuró a 45). Si el bot pierde la conexión mucho tiempo, conviene reiniciarlo para repetir ese catch-up.
 - Gemini: modelo principal `GEMINI_MODEL` (defecto `gemini-3.5-flash-lite`) y de respaldo `GEMINI_FALLBACK_MODEL` (defecto `gemini-3.5-flash`; `gemini-2.5-flash` ya está retirado y da 404). Ante 503 o 429 reintenta con pausas de 5, 15, 45 y 90 s; si el principal sigue dando 503, prueba el de respaldo y lo avisa en el hilo. Cada lectura correcta deja en el log una línea `Read invoice ... with <modelo> in Ns`.
 - Si la lectura falla, el hilo muestra un botón Retry (funciona aunque el bot se reinicie). El catch-up no reintenta solo las facturas que fallaron.
 - El resumen avisa si la fecha leída es futura o tiene más de 60 días (`DATE_WARN_DAYS`). Solo avisa, no bloquea.
 - Durante un redespliegue en Railway puede haber dos copias del bot unos segundos. Si el hilo ya existe, la segunda copia no dice nada y solo lo apunta en el log.
+
+## Latido (`bot_status`)
+
+- `heartbeat.js` actualiza cada hora una única fila de `bot_status` (`last_seen_at`), solo si está conectado a Discord. También apunta el arranque, la última factura leída y el último error (lectura, guardado o catch-up).
+- Una tarea programada de Claude lee esa fila cada 3 días y avisa si la última señal tiene más de 2 horas o hay errores recientes. No reinicia el bot.
+- La tabla no tiene políticas RLS a propósito: la web no la lee.
 
 ## Cómo funciona
 
@@ -39,7 +45,7 @@ Bot de Node.js (discord.js) que lee fotos o PDF de facturas de proveedores publi
 
 ## Dependencias de la base de datos
 
-El bot necesita que estén ejecutados en Supabase estos scripts del ERP: `sql_invoice_files.sql` (columna `receipt_files` y bucket `invoices`) y `sql_prices_only.sql`. Si cambias lo que el bot guarda, avisa a Rodrigo para que ejecute el SQL correspondiente a mano.
+El bot necesita que estén ejecutados en Supabase estos scripts del ERP: `sql_invoice_files.sql` (columna `receipt_files` y bucket `invoices`) y `sql_prices_only.sql`. El latido necesita `sql_bot_status.sql` (en esta carpeta); sin él, el bot funciona igual y solo apunta el error en el log. Si cambias lo que el bot guarda, avisa a Rodrigo para que ejecute el SQL correspondiente a mano.
 
 ## Pendiente
 
