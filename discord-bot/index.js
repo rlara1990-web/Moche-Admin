@@ -21,9 +21,10 @@
 
 import {
   Client, GatewayIntentBits, Partials, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  ModalBuilder, TextInputBuilder, TextInputStyle,
+  ModalBuilder, TextInputBuilder, TextInputStyle, Status,
 } from 'discord.js';
 import { createClient } from '@supabase/supabase-js';
+import { createHeartbeat } from './heartbeat.js';
 import { normalizeItems, itemsCheck, formatItemLine, priceOutliers, itemKey } from './items.js';
 
 const {
@@ -80,7 +81,12 @@ const client = new Client({
   partials: [Partials.Message, Partials.Channel],
 });
 
+// Hourly sign of life in `bot_status`, sent only while every gateway shard is connected.
+const heartbeat = createHeartbeat(sb, () =>
+  client.isReady() && client.ws.shards.every(shard => shard.status === Status.Ready));
+
 client.once('clientReady', () => {
+  heartbeat.start();
   console.log(`Logged in as ${client.user.tag}. Festival channels are looked up in events.discord_channel_id on each message; general channel: ${DISCORD_GENERAL_INVOICE_CHANNEL_ID || '(none configured)'} (season ${GENERAL_SEASON}).`);
   catchUp().catch(console.error);
 });
@@ -216,6 +222,7 @@ client.on('messageCreate', async (message) => {
     await handleMessage(message, ctx);
   } catch (err) {
     console.error('messageCreate handler error:', err);
+    heartbeat.failed('processing invoice', err);
     try { await message.reply(`Something went wrong processing the invoice: ${err.message}`); } catch {}
   }
 });
@@ -254,6 +261,7 @@ async function catchUp() {
     console.log(`Catch-up finished (last ${CATCHUP_DAYS} days, ${channelIds.size} channel(s), ${found} message(s) checked).`);
   } catch (err) {
     console.error('catch-up error:', err);
+    heartbeat.failed('catch-up', err);
   } finally {
     catchingUp = false;
   }
@@ -339,6 +347,7 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
     });
   } catch (err) {
     console.error('extract error:', err);
+    heartbeat.failed('reading invoice', err);
     await sendReadFailure(thread, message, err.message);
     return null;
   }
@@ -347,6 +356,7 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
     await sendReadFailure(thread, message, 'the AI returned nothing usable');
     return null;
   }
+  heartbeat.readOk();
   console.log(`Read invoice ${attachments[0].name || message.id}${attachments.length > 1 ? ` (+${attachments.length - 1} pages)` : ''} with ${usedModel} in ${((Date.now() - readStart) / 1000).toFixed(1)}s (${(extracted.items || []).length} items)`);
   // drop "carried forward" lines that sometimes slip through as items
   extracted.items = (extracted.items || []).filter(it => it && it.name &&
@@ -578,6 +588,7 @@ async function askForDecision(thread, p) {
           collector.stop('saved');
         } catch (err) {
           console.error('prices-only error:', err);
+          heartbeat.failed('saving prices', err);
           saving = false;
           await msg.edit({ content: summaryText(p, state, `I could not save the prices: ${err.message}. You can try again.`), components: buttonRows(state) });
         }
@@ -615,6 +626,7 @@ async function askForDecision(thread, p) {
           collector.stop('saved');
         } catch (err) {
           console.error('save error:', err);
+          heartbeat.failed('saving invoice', err);
           saving = false;
           await msg.edit({ content: summaryText(p, state, `I could not save it: ${err.message}. You can press Save to try again.`), components: buttonRows(state) });
         }

@@ -95,6 +95,13 @@ ERP, since it isn't a festival.
    any festival channel you register in the ERP works without touching Railway at
    all.
 
+## Heartbeat (is the bot alive?)
+
+Run `sql_bot_status.sql` once in the Supabase SQL editor. From then on the bot updates one
+row in `bot_status` every hour while it is connected to Discord (`last_seen_at`), plus the
+last invoice read and the last error. If `last_seen_at` is more than 2 hours old, the bot
+is down: check Deploy Logs in Railway. Without the table the bot works as usual.
+
 ## One message = one invoice (multi-page invoices)
 
 All photos or PDFs inside the SAME Discord message are read together as the pages of
