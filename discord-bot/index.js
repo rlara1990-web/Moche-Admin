@@ -7,6 +7,7 @@
 //
 // Flow for each photo/PDF of an invoice posted in one of those channels:
 //   1. Opens a thread and reads the invoice with Gemini (vendor, date, total, IVA, buyer NIF, items).
+//      If the photo has a readable fiscal QR code, its date, number, IVA and total win (qr.js).
 //   2. Posts a summary with buttons: who paid, which category, then Save / Discard.
 //      Nothing is written until Save is pressed and both "paid by" and category are chosen.
 //   3. On Save: creates a `receipts` row (source "discord", the DB trigger assigns the
@@ -25,6 +26,7 @@ import {
 } from 'discord.js';
 import { createClient } from '@supabase/supabase-js';
 import { createHeartbeat } from './heartbeat.js';
+import { readFiscalQr, applyQr } from './qr.js';
 import { normalizeItems, itemsCheck, formatItemLine, priceOutliers, itemKey } from './items.js';
 
 const {
@@ -326,6 +328,7 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
 
   let extracted;
   const files = [];
+  let qrResult = {};
   let usedModel = GEMINI_MODEL;
   const readStart = Date.now();
   try {
@@ -337,6 +340,7 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
       });
       files.push({ buffer: buf, mimeType: att.contentType || 'image/jpeg', name: att.name || '' });
     }
+    qrResult = await readFiscalQr(files);
     // retries and model fallback happen inside geminiJson; tell the thread when we switch models
     extracted = await extractInvoice(files, {
       onFallback: () => {
@@ -357,7 +361,8 @@ async function prepareInvoice(thread, message, attachments, ctx, sourceKey) {
     return null;
   }
   heartbeat.readOk();
-  console.log(`Read invoice ${attachments[0].name || message.id}${attachments.length > 1 ? ` (+${attachments.length - 1} pages)` : ''} with ${usedModel} in ${((Date.now() - readStart) / 1000).toFixed(1)}s (${(extracted.items || []).length} items)`);
+  console.log(`Read invoice ${attachments[0].name || message.id}${attachments.length > 1 ? ` (+${attachments.length - 1} pages)` : ''} with ${usedModel} in ${((Date.now() - readStart) / 1000).toFixed(1)}s (${(extracted.items || []).length} items, fiscal QR: ${qrResult.qr ? 'yes' : qrResult.several ? `${qrResult.several} different` : 'no'})`);
+  applyQr(extracted, qrResult); // before the item checks, which compare against the totals
   // drop "carried forward" lines that sometimes slip through as items
   extracted.items = (extracted.items || []).filter(it => it && it.name &&
     !/^\s*transporte\s*$|a\s+transportar|transporte\s+anterior|transp\.?\s+anterior|soma\s+e\s+segue|transporte\s+da\s+p[aá]gina/i.test(it.name));
@@ -412,6 +417,7 @@ function reviewFlags(x, duplicates) {
     if (Math.abs(sum - Number(x.total_gross)) > 0.05) flags.push('IVA breakdown does not add up to the total');
   }
   if (!x.date) flags.push('date not detected');
+  flags.push(...(x.qrNotes || []));
   if (x.itemsMismatch) flags.push(`the item lines add up to ${x.itemsMismatch.sum.toFixed(2)}, the invoice says ${x.itemsMismatch.target.toFixed(2)}`);
   if (duplicates && duplicates.length) flags.push(`possible duplicate of ${duplicates.map(d => d.invoice_number || 'an invoice').join(', ')}`);
   return flags;
@@ -421,18 +427,24 @@ function reviewFlags(x, duplicates) {
 
 const cleanRef = (r) => String(r || '').replace(/[%_\\\[\]]/g, '').trim().slice(0, 40);
 
-// Looks for invoices already saved with the same supplier invoice number, or with the
+// Looks for invoices already saved with the same ATCUD or supplier invoice number, or with the
 // same vendor + date + total. Only used to warn; never blocks saving.
 async function findDuplicates(extracted, vendorId) {
   const found = new Map();
   try {
     const total = Number(extracted.total_gross);
     const select = 'id,invoice_number,expense_date,amount_gross,vendor_id';
-    const ref = cleanRef(extracted.invoice_ref);
 
-    if (vendorId && ref) {
+    // the ATCUD identifies one single document in Portugal, whatever the supplier is called here
+    if (extracted.atcud) {
+      const { data } = await sb.from('receipts').select(`${select},note`).ilike('note', `%${extracted.atcud}%`).limit(50);
+      const exact = new RegExp(`(^|[^A-Z0-9])${extracted.atcud}(?![0-9])`, 'i'); // "...-93" must not match "...-931"
+      (data || []).filter(r => exact.test(r.note || '')).slice(0, 5).forEach(r => found.set(r.id, { ...r, why: 'same invoice code (ATCUD)' }));
+    }
+    for (const ref of new Set([cleanRef(extracted.invoice_ref), cleanRef(extracted.ai_invoice_ref)])) {
+      if (!vendorId || !ref) continue;
       const { data } = await sb.from('receipts').select(select).eq('vendor_id', vendorId).ilike('note', `%[ref:${ref}]%`).limit(5);
-      (data || []).forEach(r => found.set(r.id, { ...r, why: 'same supplier invoice number' }));
+      (data || []).forEach(r => { if (!found.has(r.id)) found.set(r.id, { ...r, why: 'same supplier invoice number' }); });
     }
     if (extracted.date && total) {
       let q = sb.from('receipts').select(select).eq('expense_date', extracted.date)
@@ -468,7 +480,7 @@ function summaryText(p, state, note) {
   lines.push(`**Supplier:** ${x.vendor_name || '(not detected)'} ${vendorMatch.id ? `→ matches **${vendorMatch.name}**` : '→ **NEW supplier** (will be created)'}`);
   lines.push(`**Date:** ${x.date || '(not detected)'}`);
   const dateWarn = unusualDate(x.date);
-  if (dateWarn) lines.push(`⚠️ Check the date: ${x.date} ${dateWarn}. It may be misread; fix it in the ERP after saving if needed.`);
+  if (dateWarn) lines.push(`⚠️ Check the date: ${x.date} ${dateWarn}. ${x.fromQr ? 'It comes from the QR code, so check that this is the invoice you meant to post.' : 'It may be misread; fix it in the ERP after saving if needed.'}`);
   if (p.pages > 1) lines.push(`**Pages read:** ${p.pages}`);
   if (p.duplicates && p.duplicates.length) {
     lines.push('', '⚠️ **Possible duplicate.** Already saved: ' + p.duplicates.map(d =>
@@ -476,6 +488,8 @@ function summaryText(p, state, note) {
       '. Press Discard if it is the same invoice.', '');
   }
   lines.push(`**Total:** ${money(x.total_gross)}`);
+  if (x.fromQr) lines.push('_Date, total and IVA taken from the invoice QR code._');
+  for (const n of x.qrNotes || []) lines.push(`⚠️ Check: ${n}.`);
 
   const ivaLines = x.iva_lines || [];
   if (ivaLines.length) {
@@ -902,6 +916,7 @@ async function saveInvoice(p, state) {
     buyer_nif: buyerNif,
     note: `Scanned from Discord (${ctx.eventName ? `${ctx.eventName} invoice channel` : 'general invoice channel'}) — posted by ${message.author.username}` +
       (cleanRef(extracted.invoice_ref) ? ` [ref:${cleanRef(extracted.invoice_ref)}]` : '') +
+      (extracted.atcud ? ` [atcud:${extracted.atcud}]` : '') +
       (p.flags && p.flags.length ? ` [review: ${p.flags.join('; ').replace(/[\[\]]/g, '')}]` : ''),
   }).select();
   if (receiptErr) throw receiptErr;
