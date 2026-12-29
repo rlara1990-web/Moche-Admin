@@ -9,6 +9,7 @@
 //   1. Opens a thread and reads the invoice with Gemini (vendor, date, total, IVA, buyer NIF, items).
 //      If the photo has a readable fiscal QR code, its date, number, IVA and total win (qr.js).
 //   2. Posts a summary with buttons: who paid, which category, then Save / Discard.
+//      "IVA not deductible" is an optional on/off button for personal purchases.
 //      Nothing is written until Save is pressed and both "paid by" and category are chosen.
 //   3. On Save: creates a `receipts` row (source "discord", the DB trigger assigns the
 //      internal MV-YYYY-NNNN id), one `receipt_lines` row per IVA rate, and the raw line
@@ -534,6 +535,7 @@ function summaryText(p, state, note) {
 
   lines.push('', `**Who paid:** ${state.paidBy ? PAID_BY.find(b => b.key === state.paidBy).label : 'not chosen'}`);
   lines.push(`**Category:** ${state.category ? CATEGORIES.find(c => c.key === state.category).label : 'not chosen'}`);
+  if (state.notDeductible) lines.push('**IVA:** not deductible (applies to the whole invoice)');
   if (note) lines.push('', note);
   else lines.push('', 'Choose who paid and the category, then press Save.');
   const text = lines.join('\n');
@@ -552,7 +554,8 @@ function buttonRows(state, disabled = false) {
   const cat1 = new ActionRowBuilder().addComponents(
     CATEGORIES.slice(0, 4).map(c => btn(`cat:${c.key}`, c.label, state.category === c.key)));
   const cat2 = new ActionRowBuilder().addComponents(
-    CATEGORIES.slice(4).map(c => btn(`cat:${c.key}`, c.label, state.category === c.key)));
+    ...CATEGORIES.slice(4).map(c => btn(`cat:${c.key}`, c.label, state.category === c.key)),
+    btn('nodeduct', 'IVA not deductible', state.notDeductible)); // on/off, for personal purchases
   const ready = !!(state.paidBy && state.category);
   const actions = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('save').setLabel(state.warn ? 'Save anyway' : 'Save').setStyle(ButtonStyle.Primary).setDisabled(disabled || !ready),
@@ -580,6 +583,7 @@ async function askForDecision(thread, p) {
 
       if (kind === 'paid') { state.paidBy = value; }
       else if (kind === 'cat') { state.category = value; }
+      else if (i.customId === 'nodeduct') { state.notDeductible = !state.notDeductible; }
       else if (i.customId === 'discard') {
         saving = true;
         await i.update({ content: summaryText(p, state, 'Discarded. Nothing was saved.'), components: buttonRows(state, true) });
@@ -891,9 +895,13 @@ async function saveInvoice(p, state) {
   await rememberVendorNames(vendorId, extracted);
 
   const total = Number(extracted.total_gross);
-  const ivaLines = extracted.iva_lines && extracted.iva_lines.length
+  let ivaLines = extracted.iva_lines && extracted.iva_lines.length
     ? extracted.iva_lines
     : [{ rate: 0, base: total, iva_amount: 0 }];
+  // Not deductible: same as the ERP form, the IVA becomes part of the cost (amount = gross, IVA 0).
+  if (state.notDeductible) {
+    ivaLines = ivaLines.map(l => ({ ...l, base: Number(l.base ?? (total - (l.iva_amount || 0))) + Number(l.iva_amount || 0), iva_amount: 0 }));
+  }
   const totalIva = ivaLines.reduce((s, l) => s + Number(l.iva_amount || 0), 0);
   const amountNet = total - totalIva;
 
@@ -946,7 +954,7 @@ async function saveInvoice(p, state) {
       amount_gross: Number(l.base ?? total) + Number(l.iva_amount || 0),
       iva_rate: l.rate || 0,
       iva_amount: l.iva_amount || 0,
-      iva_deductible: true,
+      iva_deductible: !state.notDeductible,
     }));
     const { error: linesErr } = await sb.from('receipt_lines').insert(lineInserts);
     if (linesErr) throw linesErr;

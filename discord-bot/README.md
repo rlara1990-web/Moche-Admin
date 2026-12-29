@@ -119,6 +119,12 @@ and the products still come from the AI, because the QR does not include them. I
 totals differ, the summary says so and the invoice is flagged "Needs review". Without a
 readable QR the bot works from the AI alone. QR codes inside PDF files are not read yet.
 
+## IVA not deductible
+
+For personal purchases, press **IVA not deductible** before Save (press it again to undo).
+It applies to the whole invoice, so pay personal items on a separate receipt. By default
+the IVA is saved as deductible.
+
 ## Duplicate warning
 
 Before showing the buttons the bot looks for invoices already saved with the same
