@@ -111,11 +111,26 @@ A transportar...) are ignored. If the images look like a partial page (a subtota
 no final total), the bot says so and saves nothing, so you can repost all the pages
 together.
 
+## Fiscal QR code
+
+Portuguese invoices carry a QR code with the exact date, number, IVA by rate and total. When
+a photo has a readable one, the bot uses those values instead of the AI's; the supplier name
+and the products still come from the AI, because the QR does not include them. If the two
+totals differ, the summary says so and the invoice is flagged "Needs review". Without a
+readable QR the bot works from the AI alone. QR codes inside PDF files are not read yet.
+
+## IVA not deductible
+
+For personal purchases, press **IVA not deductible** before Save (press it again to undo).
+It applies to the whole invoice, so pay personal items on a separate receipt. By default
+the IVA is saved as deductible.
+
 ## Duplicate warning
 
 Before showing the buttons the bot looks for invoices already saved with the same
 supplier invoice number (read from the photo and stored in the invoice note as
-`[ref:...]`) or with the same vendor, date and total. If it finds one, the summary shows
+`[ref:...]`), the same ATCUD (the unique document code in the QR, stored as
+`[atcud:...]`) or with the same vendor, date and total. If it finds one, the summary shows
 "Possible duplicate" with the existing invoice number and the Save button becomes
 "Save anyway". It only warns: it never blocks, because two real purchases can
 coincide. Press Discard if it is the same invoice.

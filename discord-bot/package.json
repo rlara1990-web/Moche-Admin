@@ -9,7 +9,9 @@
     "start": "node --env-file=.env index.js"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
     "discord.js": "^14.14.1",
-    "@supabase/supabase-js": "^2.45.0"
+    "sharp": "^0.35.6",
+    "zxing-wasm": "^3.1.9"
   }
 }
