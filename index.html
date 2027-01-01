@@ -321,9 +321,12 @@ let lastAIError = '';
 async function callAI(task, payload){
   if(!GEMINI_EDGE_FUNCTION_URL || GEMINI_EDGE_FUNCTION_URL === "YOUR_EDGE_FUNCTION_URL") return null;
   try{
+    // the function only answers signed-in users, so send this session's token (getSession renews it if it expired)
+    const { data:{ session } } = await sb.auth.getSession();
+    if(!session) throw new Error('Your session has expired. Sign in again.');
     const res = await fetch(GEMINI_EDGE_FUNCTION_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer '+session.access_token },
       body: JSON.stringify({ task, ...payload }),
     });
     const text = await res.text();
